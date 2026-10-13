@@ -1,5 +1,6 @@
 import generarId from './generarId.js';
 import { insert } from './dbHelpers.js';
+import { descripcionHistorial } from './descripcionHistorial.js';
 
 export default function registrarHistorial(req, evento, connection) {
     return insert('historial', {
@@ -9,7 +10,7 @@ export default function registrarHistorial(req, evento, connection) {
         accion: evento.accion,
         entidad: evento.entidad,
         sid_entidad: evento.id,
-        descripcion: evento.descripcion,
+        descripcion: descripcionHistorial(req.user.nombre, evento),
         datos_anteriores: evento.antes == null ? null : JSON.stringify(evento.antes),
         datos_nuevos: evento.despues == null ? null : JSON.stringify(evento.despues),
         direccion_ip: req.ip || null,

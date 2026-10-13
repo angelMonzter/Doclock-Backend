@@ -1,7 +1,7 @@
 //code mode S3
 import { conS3 } from '../helpers/s3Transaction.js';
 import { segmentoCarpeta, sincronizarCarpeta } from '../helpers/carpetasS3.js';
-import { find, insert, query, update } from '../helpers/dbHelpers.js';
+import { find, findOne, insert, query, update } from '../helpers/dbHelpers.js';
 import generarId from '../helpers/generarId.js';
 import registrarHistorial from '../helpers/historial.js';
 import { carpetaActiva, configuracionArchivos } from '../helpers/documentos.js';
@@ -31,12 +31,15 @@ const revisarPadre = async (id, padre, connection) => {
 };
 
 export const listar = async (req, res) => {
-    const where = { activo: req.query.papelera === '1' ? 0 : 1 };
+    const trash = req.query.papelera === '1';
+    const where = { activo: trash ? 0 : 1, ...(trash ? { en_purga: 0 } : {}) };
     if (req.query.sid_carpeta_padre !== undefined) where.sid_carpeta_padre = req.query.sid_carpeta_padre === 'raiz' ? null : validarId(req.query.sid_carpeta_padre);
-    res.json(await find('vista_carpetas', { ...paginacion(req), where, orderBy: 'nombre ASC, id_carpeta ASC' }));
+    res.json(await find(trash ? 'carpetas' : 'vista_carpetas', { ...paginacion(req), where, orderBy: 'nombre ASC, id_carpeta ASC' }));
 };
 
 export const obtener = async (req, res) => {
+    const state = await findOne('carpetas', 'id_carpeta', validarId(req.params.id));
+    if (!state || state.en_purga) throw errorHttp(404, 'Carpeta no encontrada');
     const rows = await find('vista_carpetas', { where: { id_carpeta: validarId(req.params.id) }, limit: 1 });
     if (!rows[0]) throw errorHttp(404, 'Carpeta no encontrada');
     res.json(rows[0]);
@@ -74,7 +77,7 @@ const cambiarPapelera = async (req, res, restaurar) => {
     await conS3(async (connection, s3) => {
         await configuracionArchivos(connection, true);
         const [antes] = await query('SELECT * FROM carpetas WHERE id_carpeta = ? FOR UPDATE', [id], connection);
-        if (!antes || antes.activo !== (restaurar ? 0 : 1)) throw errorHttp(404, 'Carpeta no encontrada en el estado solicitado');
+        if (!antes || antes.en_purga || antes.activo !== (restaurar ? 0 : 1)) throw errorHttp(404, 'Carpeta no encontrada en el estado solicitado');
         if (restaurar) {
             await revisarPadre(id, antes.sid_carpeta_padre, connection);
         } else {

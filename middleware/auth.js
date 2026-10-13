@@ -26,7 +26,7 @@ export default async function auth(req, res, next) {
         'SELECT u.id_usuario, u.nombre, u.correo, u.sid_rol, r.nombre AS rol, ' +
         'r.puede_ver_archivos, r.puede_subir_archivos, r.puede_editar_archivos, r.puede_eliminar_archivos, ' +
         'r.puede_gestionar_carpetas, r.puede_gestionar_categorias, r.puede_gestionar_usuarios, ' +
-        'r.puede_ver_historial, r.puede_gestionar_configuracion ' +
+        'r.puede_vaciar_papelera, r.puede_ver_historial, r.puede_gestionar_configuracion ' +
         'FROM usuarios u INNER JOIN roles r ON r.id_rol = u.sid_rol ' +
         'WHERE u.id_usuario = ? AND u.activo = 1 AND r.activo = 1',
         [decoded.id],

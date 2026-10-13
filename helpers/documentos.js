@@ -29,6 +29,6 @@ export const categoriaActiva = async (id, connection) => {
 export const archivoPorId = async (id, connection, activo = 1) => {
     validarId(id);
     const [row] = await query('SELECT * FROM archivos WHERE id_archivo = ? FOR UPDATE', [id], connection);
-    if (!row || row.activo !== activo) throw errorHttp(404, activo ? 'Archivo no encontrado' : 'Archivo no encontrado en papelera');
+    if (!row || row.en_purga || row.activo !== activo) throw errorHttp(404, activo ? 'Archivo no encontrado' : 'Archivo no encontrado en papelera');
     return row;
 };

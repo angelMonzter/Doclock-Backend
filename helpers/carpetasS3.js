@@ -40,7 +40,7 @@ export const sincronizarCarpeta = async (id, connection, s3) => {
         ? await s3.copy(folder.ruta_s3, prefix, folder.s3_version_id)
         : await s3.upload(prefix, Buffer.alloc(0), 'application/x-directory');
     await update('carpetas', { ruta_s3: prefix, s3_version_id: version }, 'id_carpeta', id, connection);
-    const documents = await query('SELECT id_archivo FROM archivos WHERE sid_carpeta = ? FOR UPDATE', [id], connection);
+    const documents = await query('SELECT id_archivo FROM archivos WHERE sid_carpeta = ? AND en_purga = 0 FOR UPDATE', [id], connection);
     for (const doc of documents) await moverVersiones(doc.id_archivo, prefix, connection, s3);
     const children = await query('SELECT id_carpeta FROM carpetas WHERE sid_carpeta_padre = ? AND activo = 1 FOR UPDATE', [id], connection);
     for (const child of children) await sincronizarCarpeta(child.id_carpeta, connection, s3);

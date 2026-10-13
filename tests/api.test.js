@@ -31,6 +31,7 @@ let events;
 let objects;
 let commitError;
 let sdkError;
+let s3Responder;
 const dispatch = (sql, values, callback) => {
     calls.push({ sql, values });
     try {
@@ -67,6 +68,7 @@ before(async () => {
     }));
     mock.method(S3Client.prototype, 'send', async (command) => {
         objects.push(command);
+        if (s3Responder) return s3Responder(command);
         if (sdkError && command instanceof PutObjectCommand) throw sdkError;
         return { VersionId: 'aws-version-' + objects.length };
     });
@@ -89,6 +91,7 @@ beforeEach(() => {
     objects = [];
     commitError = undefined;
     sdkError = undefined;
+    s3Responder = undefined;
 });
 
 const request = async (path, { method = 'GET', body, auth = true, headers = {} } = {}) => {
@@ -525,4 +528,95 @@ test('Usuarios se consultan mediante la vista sin contraseña', async () => {
     const result = await request('/api/usuarios');
     assert.equal(result.status, 200);
     assert.equal(result.data[0].password, undefined);
+});
+
+
+test('Vaciar papelera requiere permiso independiente y lectura', async () => {
+    assert.equal((await request('/api/archivos/papelera/vaciar', { method: 'POST' })).status, 403);
+    actor.puede_vaciar_papelera = 1;
+    actor.puede_ver_archivos = 0;
+    assert.equal((await request('/api/archivos/papelera/vaciar', { method: 'POST' })).status, 403);
+    assert.equal(objects.length, 0);
+});
+
+function simularPurga() {
+    actor.puede_vaciar_papelera = 1;
+    const state = { pending: false, deleted: false };
+    responder = (sql, values) => {
+        if (sql.includes("ambito = 'global'")) return [config];
+        if (sql.includes('WHERE activo = 0 AND en_purga = 0')) return sql.includes('FROM archivos ') && !state.pending && !state.deleted
+            ? [{ id_archivo: 'ARCHIVO001', titulo: 'Cotización', activo: 0 }] : [];
+        if (sql.startsWith('UPDATE `archivos`') && sql.includes('en_purga')) state.pending = true;
+        if (sql.startsWith("SELECT id_archivo AS id, 'archivos'")) return state.pending && !state.deleted ? [{ id: 'ARCHIVO001', kind: 'archivos' }] : [];
+        if (sql.startsWith('SELECT * FROM archivos WHERE id_archivo = ? AND en_purga')) return state.deleted ? [] : [{ id_archivo: 'ARCHIVO001', titulo: 'Cotización', en_purga: 1 }];
+        if (sql.startsWith('SELECT * FROM archivos_versiones')) return [{ ruta_s3: 'documentos/ARCHIVO001/version.pdf', s3_version_id: 'v1' }];
+        if (sql.startsWith('DELETE FROM `archivos`')) state.deleted = true;
+        if (sql.startsWith('SELECT (SELECT COUNT(*) FROM archivos WHERE en_purga')) return [{ total: state.pending && !state.deleted ? 1 : 0 }];
+    };
+    return state;
+}
+
+test('Vacía papelera y borra todas las versiones conocidas antes de liberar referencias y bytes', async () => {
+    const state = simularPurga();
+    s3Responder = (command) => command instanceof DeleteObjectCommand ? {} : {
+        Versions: [{ Key: 'documentos/ARCHIVO001/version.pdf', VersionId: 'v1' }, { Key: 'documentos/ARCHIVO001/version.pdf', VersionId: 'v2' }],
+        DeleteMarkers: [{ Key: 'documentos/ARCHIVO001/version.pdf', VersionId: 'marker' }],
+    };
+    const result = await request('/api/archivos/papelera/vaciar', { method: 'POST' });
+    assert.equal(result.status, 200);
+    assert.equal(result.data.eliminados, 1);
+    assert.equal(result.data.pendientes, 0);
+    assert.equal(state.deleted, true);
+    assert.deepEqual(objects.filter((command) => command instanceof DeleteObjectCommand).map((command) => command.input.VersionId), ['v1', 'v2', 'marker']);
+    assert.ok(calls.some((call) => call.sql.startsWith('INSERT INTO `historial`') && call.values.some((value) => typeof value === 'string' && value.includes('Mariana eliminó el archivo «Cotización»'))));
+});
+
+test('Si S3 falla conserva versiones y estado pendiente; reintentar no elimina nuevos elementos', async () => {
+    const state = simularPurga();
+    s3Responder = () => { throw Object.assign(new Error('S3 no disponible'), { code: 'AccessDenied' }); };
+    const result = await request('/api/archivos/papelera/vaciar', { method: 'POST' });
+    assert.equal(result.status, 200);
+    assert.equal(result.data.pendientes, 1);
+    assert.equal(state.pending, true);
+    assert.equal(state.deleted, false);
+    assert.equal(calls.some((call) => call.sql.startsWith('DELETE FROM archivos_versiones')), false);
+    calls = [];
+    s3Responder = () => ({});
+    const retry = await request('/api/archivos/papelera/vaciar', { method: 'POST', body: { solo_pendientes: true } });
+    assert.equal(retry.data.pendientes, 0);
+    assert.equal(calls.some((call) => call.sql.includes('WHERE activo = 0 AND en_purga = 0')), false);
+});
+
+test('Un fallo al confirmar la solicitud no empieza a borrar objetos S3', async () => {
+    simularPurga();
+    commitError = new Error('Confirmación incierta');
+    const result = await request('/api/archivos/papelera/vaciar', { method: 'POST' });
+    assert.equal(result.status, 500);
+    assert.equal(objects.length, 0);
+});
+
+test('Un archivo en limpieza no puede restaurarse ni mostrar sus versiones', async () => {
+    responder = (sql) => sql.includes("ambito = 'global'") ? [config] : [{ id_archivo: 'ARCHIVO001', activo: 0, en_purga: 1 }];
+    assert.equal((await request('/api/archivos/ARCHIVO001/restaurar', { method: 'POST' })).status, 404);
+    assert.equal((await request('/api/archivos/ARCHIVO001/versiones')).status, 404);
+    assert.equal(objects.length, 0);
+});
+
+
+test('Vaciar conserva carpetas con contenido y explica por qué', async () => {
+    actor.puede_vaciar_papelera = 1;
+    responder = (sql) => {
+        if (sql.includes("ambito = 'global'")) return [config];
+        if (sql.includes('FROM carpetas WHERE activo = 0 AND en_purga = 0')) return [{ id_carpeta: 'CARPETA001', nombre: 'Proyectos' }];
+        if (sql.includes('FROM archivos WHERE activo = 0 AND en_purga = 0')) return [];
+        if (sql.startsWith('SELECT (SELECT COUNT(*) FROM carpetas')) return [{ total: 1 }];
+        if (sql.startsWith("SELECT id_archivo AS id, 'archivos'")) return [];
+        if (sql.startsWith('SELECT (SELECT COUNT(*) FROM archivos WHERE en_purga')) return [{ total: 0 }];
+    };
+    const result = await request('/api/archivos/papelera/vaciar', { method: 'POST' });
+    assert.equal(result.status, 200);
+    assert.equal(result.data.eliminados, 0);
+    assert.match(result.data.msg, /todavía contienen elementos/);
+    assert.equal(calls.some((call) => call.sql.startsWith('UPDATE `carpetas`')), false);
+    assert.equal(objects.length, 0);
 });

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import * as controller from '../controllers/archivosController.js';
+import { vaciar } from '../controllers/papeleraController.js';
 import auth from '../middleware/auth.js';
 import permisos from '../middleware/permisos.js';
 import upload, { uploadLote } from '../middleware/upload.js';
@@ -21,6 +22,7 @@ router.use(auth);
 router.get('/', ver, controller.listar);
 router.get('/resumen', ver, controller.resumen);
 router.get('/papelera', ver, controller.papelera);
+router.post('/papelera/vaciar', ver, permisos('puede_vaciar_papelera'), vaciar);
 router.get('/:id', ver, controller.obtener);
 router.get('/:id/versiones', ver, controller.versiones);
 router.get('/:id/descarga', ver, controller.descargar);

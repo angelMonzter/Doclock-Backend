@@ -257,3 +257,26 @@ permisos, hashes, validaciones, transacciones, carpetas, versiones y cargas.
 No conectan tu base de datos ni suben objetos reales.
 La importación del SQL y las credenciales reales requieren una prueba de integración
 en tu entorno antes de considerar la API validada de extremo a extremo.
+
+
+## Eliminación de papelera
+
+Antes de desplegar este cambio sobre una BD existente, ejecutar desde backend:
+
+```sh
+node scripts/preparar-papelera.js
+```
+
+La migración aditiva/idempotente agrega `roles.puede_vaciar_papelera` y `en_purga` en archivos/carpetas. No elimina registros ni concede permisos. En la BD local ya fue aplicada. Un administrador debe conceder el nuevo permiso al rol correspondiente desde Roles; también se requiere `puede_ver_archivos`. Se mantiene la regla de no editar el rol de la propia sesión.
+
+POST `/api/archivos/papelera/vaciar` marca todos los elementos elegibles, no solo la página visible. Confirma el estado y su historial antes de contactar S3. Los elementos en purga ya no aparecen en papelera ni pueden restaurarse, aunque falle la limpieza. Las carpetas con contenido se conservan.
+
+La limpieza procesa hasta 20 elementos por petición y deja el resto pendiente; se continúa con el botón Reintentar limpieza (`{ "solo_pendientes": true }`). Ese reintento no incorpora elementos recién enviados a papelera. No hay limpieza automática en segundo plano en este cambio.
+
+Para archivos, lista todas las versiones/marcadores de las claves exactas registradas y elimina cada VersionId. No borra por prefijos ni vacía el bucket completo. Para carpetas elimina únicamente la versión del marcador registrada, para no afectar carpetas que reutilicen la misma ruta. Los objetos huérfanos de operaciones anteriores en otras rutas siguen perteneciendo a la reconciliación pendiente, no a esta operación.
+
+MySQL conserva referencias y tamaños mientras la eliminación física no termine. Solo entonces se borran archivos_versiones y el registro documental; el historial permanece. Si hay fallo de S3, red o confirmación de MySQL, se puede repetir la limpieza de forma idempotente. La cuota sigue contando todos los bytes pendientes, evitando anunciar espacio liberado antes de confirmarlo.
+
+IAM requiere ListBucketVersions y DeleteObjectVersion además de los permisos existentes. La política del proyecto ya los incluye. Se verificó por lectura que el bucket real tiene versionado Enabled y admite listar versiones; las pruebas de eliminación usan S3 simulado y no borran archivos reales.
+
+Los nuevos eventos guardan frases como «Mariana envió el archivo Cotización a la papelera» con nombre e identificador del actor. Solicitar descarga no equivale a confirmar que la descarga terminó. El visor traduce también los eventos antiguos cuando sus datos permiten identificar el documento.

@@ -3,7 +3,7 @@ import { errorHttp, texto, validarActivo, opcional } from '../helpers/validacion
 
 const permisos = [
     'puede_ver_archivos', 'puede_subir_archivos', 'puede_editar_archivos',
-    'puede_eliminar_archivos', 'puede_gestionar_carpetas', 'puede_gestionar_categorias',
+    'puede_eliminar_archivos', 'puede_vaciar_papelera', 'puede_gestionar_carpetas', 'puede_gestionar_categorias',
     'puede_gestionar_usuarios', 'puede_ver_historial', 'puede_gestionar_configuracion',
 ];
 

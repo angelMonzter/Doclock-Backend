@@ -1,3 +1,4 @@
+import { pendientesPapelera } from './papeleraController.js';
 import { fileTypeFromFile } from 'file-type';
 import { readFile } from 'node:fs/promises';
 import { find, findOne, insert, query, transaction, update } from '../helpers/dbHelpers.js';
@@ -84,7 +85,7 @@ export const listar = async (req, res) => {
     if (req.query.sid_categoria !== undefined) where.sid_categoria = validarId(req.query.sid_categoria);
     if (req.query.sid_carpeta !== undefined) where.sid_carpeta = req.query.sid_carpeta === 'raiz' ? null : validarId(req.query.sid_carpeta);
     if (req.query.papelera === '1') {
-        res.json(await find('archivos', { ...paginacion(req), where: { ...where, activo: 0 }, orderBy: 'fecha_eliminacion DESC' }));
+        res.json(await find('archivos', { ...paginacion(req), where: { ...where, activo: 0, en_purga: 0 }, orderBy: 'fecha_eliminacion DESC' }));
     } else {
         res.json(await find('vista_archivos', { ...paginacion(req), where, orderBy: 'fecha_subida DESC, id_archivo DESC' }));
     }
@@ -165,14 +166,16 @@ export const actualizar = async (req, res) => {
 
 export const versiones = async (req, res) => {
     const id = validarId(req.params.id);
-    if (!await findOne('archivos', 'id_archivo', id)) throw errorHttp(404, 'Archivo no encontrado');
+    const archivo = await findOne('archivos', 'id_archivo', id);
+    if (!archivo || archivo.en_purga) throw errorHttp(404, 'Archivo no encontrado');
     if (req.query.paginated === '1') return res.json(await paginaSQL(req, 'vista_archivos_versiones', ' WHERE sid_archivo = ?', [id], 'numero_version DESC, id_version ASC'));
     res.json(await find('vista_archivos_versiones', { ...paginacion(req), where: { sid_archivo: id }, orderBy: 'numero_version DESC' }));
 };
 
 export const papelera = async (req, res) => {
-    const source = "(SELECT id_archivo AS id, titulo AS name, 'archivos' AS kind, fecha_eliminacion FROM archivos WHERE activo = 0 UNION ALL SELECT id_carpeta AS id, nombre AS name, 'carpetas' AS kind, fecha_eliminacion FROM carpetas WHERE activo = 0) AS papelera";
-    res.json(await paginaSQL(req, source, '', [], 'fecha_eliminacion DESC, kind ASC, id ASC'));
+    const source = "(SELECT id_archivo AS id, titulo AS name, 'archivos' AS kind, fecha_eliminacion FROM archivos WHERE activo = 0 AND en_purga = 0 UNION ALL SELECT id_carpeta AS id, nombre AS name, 'carpetas' AS kind, fecha_eliminacion FROM carpetas WHERE activo = 0 AND en_purga = 0) AS papelera";
+    const page = await paginaSQL(req, source, '', [], 'fecha_eliminacion DESC, kind ASC, id ASC');
+    res.json({ ...page, pendientes: req.user.puede_vaciar_papelera ? await pendientesPapelera() : 0 });
 };
 
 export const resumen = async (req, res) => {
@@ -198,7 +201,7 @@ export const reemplazar = async (req, res) => {
         const version = await guardarVersion({ ...req, destinationFolder: antes.sid_carpeta }, id, Number(row.siguiente), config, connection, keys);
         await update('archivos', { sid_version_actual: version }, 'id_archivo', id, connection);
         await registrarHistorial(req, {
-            accion: 'reemplazar', entidad: 'archivos', id, descripcion: 'Nueva versión cargada',
+            accion: 'reemplazar', entidad: 'archivos', id, descripcion: 'Nueva versión cargada', nombre: antes.titulo,
             antes: { sid_version_actual: antes.sid_version_actual }, despues: { sid_version_actual: version },
         }, connection);
     });
@@ -216,7 +219,7 @@ export const restaurarVersion = async (req, res) => {
         if (!row) throw errorHttp(404, 'La versión no pertenece al archivo');
         await update('archivos', { sid_version_actual: version }, 'id_archivo', id, connection);
         await registrarHistorial(req, {
-            accion: 'restaurar_version', entidad: 'archivos', id, descripcion: 'Versión anterior restaurada',
+            accion: 'restaurar_version', entidad: 'archivos', id, descripcion: 'Versión anterior restaurada', nombre: antes.titulo,
             antes: { sid_version_actual: antes.sid_version_actual }, despues: { sid_version_actual: version },
         }, connection);
     });
@@ -262,7 +265,7 @@ export const descargar = async (req, res) => {
     const url = await urlDescarga(version.ruta_s3, nombre, version.s3_version_id);
     await registrarHistorial(req, {
         accion: 'solicitar_descarga', entidad: 'archivos', id: archivo.id_archivo,
-        descripcion: 'Enlace de descarga generado', despues: { id_version: id },
+        descripcion: 'Enlace de descarga generado', nombre: archivo.titulo, despues: { id_version: id },
     });
     res.json({ url, expires_in: 300 });
 };
