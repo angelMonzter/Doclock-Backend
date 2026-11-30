@@ -1,3 +1,4 @@
+import { asegurarCapacidad } from '../helpers/crecimientoAlmacenamiento.js';
 import { pendientesPapelera } from './papeleraController.js';
 import { registrarEstadisticaCarga } from '../helpers/estadisticasCarga.js';
 import { resultadoAnterior, completarRegistro } from '../helpers/cargasReanudables.js';
@@ -26,7 +27,7 @@ const metadata = (body, parcial = false) => {
     return data;
 };
 
-const validarArchivo = async (file, config, connection) => {
+const validarArchivo = async (file, config, connection, req) => {
     if (!file.size || file.size > Number(config.tamano_maximo_bytes))
         throw errorHttp(400, 'El archivo excede el tamaño permitido o está vacío');
     const nombre = texto(file.originalname, 'nombre_original', 255);
@@ -44,13 +45,7 @@ const validarArchivo = async (file, config, connection) => {
     if (!(tiposAdicionales[extension]?.includes(detected.mime)) && (!tipo || !Array.isArray(extensiones) || !extensiones.includes(extension))) {
         throw errorHttp(400, 'El tipo real o la extensión del archivo no están permitidos');
     }
-    const [uso] = await query('SELECT COALESCE(SUM(tamano_bytes), 0) AS bytes FROM archivos_versiones', [], connection);
-    if (
-        config.almacenamiento_maximo_bytes !== null &&
-        BigInt(uso.bytes) + BigInt(file.size) > BigInt(config.almacenamiento_maximo_bytes)
-    ) {
-        throw errorHttp(409, 'No hay capacidad disponible');
-    }
+    await asegurarCapacidad(req, config, file.size, connection);
     return { nombre_original: nombre, extension, tipo_mime: detected.mime, tamano_bytes: file.size };
 };
 
@@ -60,6 +55,7 @@ const guardarVersion = async (req, archivoId, numero, config, connection, s3) =>
         file,
         { ...config, tamano_maximo_bytes: limiteArchivo(config, req.user) },
         connection,
+        req,
     );
     const id = generarId();
     const nombre_s3 = id + '.' + datos.extension;
@@ -206,12 +202,12 @@ export const crearLote = async (req, res) => {
     const data = metadata({ ...shared, ...(titles ? { titulo: titles[0] } : {}) });
     const ids = [];
     await conAlmacenamiento(async (connection, keys) => {
+        const config = await configuracionArchivos(connection, true);
         const previous = await resultadoAnterior(req, connection);
         if (previous) {
             ids.push(...previous);
             return;
         }
-        const config = await configuracionArchivos(connection, true);
         if (req.files.length > config.archivos_maximos_por_carga)
             throw errorHttp(400, 'La carga supera la cantidad configurada');
         await categoriaActiva(data.sid_categoria, connection);
@@ -338,8 +334,8 @@ export const reemplazar = async (req, res) => {
     const id = validarId(req.params.id);
     validarCampos(req.body, ['comentario']);
     await conAlmacenamiento(async (connection, keys) => {
-        if (await resultadoAnterior(req, connection)) return;
         const config = await configuracionArchivos(connection, true);
+        if (await resultadoAnterior(req, connection)) return;
         if (!config.permitir_reemplazar_archivos) throw errorHttp(403, 'El reemplazo de archivos está deshabilitado');
         const antes = await archivoPorId(id, connection);
         const [row] = await query(

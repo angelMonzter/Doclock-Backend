@@ -1,3 +1,4 @@
+import { asegurarCapacidad } from '../helpers/crecimientoAlmacenamiento.js';
 import { randomUUID, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createReadStream, createWriteStream } from 'node:fs';
@@ -60,8 +61,9 @@ export async function iniciar(req, res) {
             };
         }),
     };
-    const config = await politica(req, metadata);
+    await politica(req, metadata);
     await transaction(async (connection) => {
+        const config = await configuracionArchivos(connection, true);
         // Serializa altas del mismo usuario para acotar temporales incluso con varias pestañas.
         await query(
             'SELECT id_usuario FROM usuarios WHERE id_usuario = ? FOR UPDATE',
@@ -81,16 +83,8 @@ export async function iniciar(req, res) {
             connection,
         );
         if (Number(count.total) >= 3) throw errorHttp(409, 'Ya tienes tres cargas pendientes; reanúdalas o cancélalas');
-        if (config.almacenamiento_maximo_bytes !== null) {
-            const [usage] = await query(
-                'SELECT COALESCE(SUM(tamano_bytes), 0) AS bytes FROM archivos_versiones',
-                [],
-                connection,
-            );
-            const requested = metadata.files.reduce((total, file) => total + BigInt(file.size), 0n);
-            if (BigInt(usage.bytes) + requested > BigInt(config.almacenamiento_maximo_bytes))
-                throw errorHttp(409, 'No hay capacidad disponible');
-        }
+        const requested = metadata.files.reduce((total, file) => total + BigInt(file.size), 0n);
+        await asegurarCapacidad(req, config, requested, connection);
         await insert(
             'cargas_reanudables',
             {

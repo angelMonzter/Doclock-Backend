@@ -994,3 +994,33 @@ test('Acepta metadatos de 3 GB en 29 partes y rechaza exceso o rol de 100 MB', a
         await limpiarCarga(id);
     }
 });
+
+test('La carga HTTP amplía al 90 %, registra historial y conserva el tope de 150 GB', async () => {
+    const growthConfig = { ...config, almacenamiento_maximo_bytes: 50e9, crecimiento_niveles: [50e9, 100e9, 150e9] };
+    let used = 45e9;
+    responder = (sql) => {
+        if (sql.includes('FROM configuracion_archivos')) return [growthConfig];
+        if (sql.startsWith('SELECT metadata')) return [];
+        if (sql.includes('SUM(tamano_bytes)')) return [{ bytes: used }];
+        return uploadResponder(sql);
+    };
+    assert.equal((await request('/api/archivos', { method: 'POST', body: form() })).status, 201);
+    const change = calls.find(call => call.sql.startsWith('UPDATE `configuracion_archivos`'));
+    assert.equal(change.values[0], 100e9);
+    assert.ok(calls.some(call => call.sql.startsWith('INSERT INTO `historial`') && call.values.some(value => typeof value === 'string' && value.includes('Ampliación automática'))));
+    calls = [];
+    growthConfig.almacenamiento_maximo_bytes = 150e9;
+    used = 150e9;
+    assert.equal((await request('/api/archivos', { method: 'POST', body: form() })).status, 409);
+    assert.equal(calls.some(call => call.sql.startsWith('UPDATE `configuracion_archivos`')), false);
+    assert.equal(events.at(-2), 'rollback');
+});
+
+test('La configuración automática rechaza cambios de cuota y permite otros ajustes', async () => {
+    responder = (sql) => {
+        if (sql.includes('SUM(')) return [{ bytes: 0 }];
+        if (sql.includes('configuracion_archivos') && sql.startsWith('SELECT')) return [{ ...config, almacenamiento_maximo_bytes: 50e9, crecimiento_niveles: [50e9, 100e9, 150e9] }];
+    };
+    assert.equal((await request('/api/configuracion/archivos', { method: 'PATCH', body: { almacenamiento_maximo_bytes: 200e9 } })).status, 400);
+    assert.equal((await request('/api/configuracion/archivos', { method: 'PATCH', body: { dias_papelera: 40 } })).status, 200);
+});

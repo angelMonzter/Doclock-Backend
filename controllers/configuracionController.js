@@ -1,3 +1,4 @@
+import { bytesReservados, estadoCrecimiento, nivelesConfigurados } from '../helpers/crecimientoAlmacenamiento.js';
 import { tiposAdicionales } from '../helpers/tiposCarga.js';
 import { findOne, insert, query, transaction, update } from '../helpers/dbHelpers.js';
 import { limiteArchivo } from '../helpers/politicaCarga.js';
@@ -71,6 +72,7 @@ export const usoArchivos = async (req, res) => {
     const [uso] = await query('SELECT COALESCE(SUM(tamano_bytes), 0) AS bytes FROM archivos_versiones');
     res.json({
         bytes_utilizados: uso.bytes,
+        crecimiento: estadoCrecimiento(config, nivelesConfigurados(config).length ? await bytesReservados() : 0n),
         extensiones_adicionales: Object.keys(tiposAdicionales),
         almacenamiento_maximo_bytes: config.almacenamiento_maximo_bytes,
         tamano_maximo_efectivo_bytes: limiteArchivo(config, req.user),
@@ -95,6 +97,11 @@ export const actualizar = async (req, res) => {
             connection,
         );
         const data = { ...schema.defaults, ...antes, ...cambios, sid_usuario_actualizacion: req.user.id_usuario };
+        if (req.params.tipo === 'archivos' && nivelesConfigurados(antes ?? {}).length &&
+            cambios.almacenamiento_maximo_bytes !== undefined &&
+            String(cambios.almacenamiento_maximo_bytes) !== String(antes.almacenamiento_maximo_bytes)) {
+            throw errorHttp(400, 'La capacidad sigue los niveles automáticos; modifica los niveles en código y base de datos.');
+        }
         if (req.params.tipo === 'archivos' && data.almacenamiento_maximo_bytes !== null) {
             if (data.almacenamiento_maximo_bytes < data.tamano_maximo_bytes)
                 throw errorHttp(400, 'La capacidad total no puede ser menor al tamaño máximo por archivo');
