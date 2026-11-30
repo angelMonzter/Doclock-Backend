@@ -1,3 +1,4 @@
+import { limiteArchivo } from '../helpers/politicaCarga.js';
 import multer from 'multer';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -25,7 +26,7 @@ const recibir = (multiple) => async (req, res, next) => {
     const parser = multer({
         dest: directory,
         limits: {
-            fileSize: Math.min(Number(config.tamano_maximo_bytes), serverLimit),
+            fileSize: limiteArchivo(config, req.user),
             files: count,
             fields: 6,
             fieldSize: 2000,

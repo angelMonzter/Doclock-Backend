@@ -12,6 +12,11 @@ router.get('/:id', permisos('puede_gestionar_configuracion'), controller.obtener
 router.post('/', permisos('puede_gestionar_configuracion'), controller.crear);
 router.put('/:id', permisos('puede_gestionar_configuracion'), controller.actualizar);
 router.patch('/:id', permisos('puede_gestionar_configuracion'), controller.actualizar);
-router.delete('/:id', permisos('puede_gestionar_configuracion'), controller.desactivar);
+router.delete(
+    '/:id',
+    permisos('puede_gestionar_configuracion'),
+    permisos('puede_eliminar_archivos'),
+    controller.eliminar,
+);
 
 export default router;

@@ -280,3 +280,7 @@ MySQL conserva referencias y tamaños mientras la eliminación física no termin
 IAM requiere ListBucketVersions y DeleteObjectVersion además de los permisos existentes. La política del proyecto ya los incluye. Se verificó por lectura que el bucket real tiene versionado Enabled y admite listar versiones; las pruebas de eliminación usan S3 simulado y no borran archivos reales.
 
 Los nuevos eventos guardan frases como «Mariana envió el archivo Cotización a la papelera» con nombre e identificador del actor. Solicitar descarga no equivale a confirmar que la descarga terminó. El visor traduce también los eventos antiguos cuando sus datos permiten identificar el documento.
+# Evolución del 25 de noviembre de 2026
+
+Dashboard estadístico, límites por rol, permisos de eliminación y cargas reanudables: consultar [guía de activación y protocolo](docs/EVOLUCION_CARGAS.md). Requiere ejecutar `scripts/preparar-evolucion.js` antes de desplegar este backend sobre una BD existente. La migración no se ejecuta automáticamente al arrancar.
+

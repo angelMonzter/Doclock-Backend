@@ -1,7 +1,7 @@
 import catalogo from '../helpers/catalogos.js';
 import { texto, validarActivo, color, opcional } from '../helpers/validaciones.js';
 
-export const { listar, obtener, crear, actualizar, desactivar } = catalogo({
+export const { listar, obtener, crear, actualizar, eliminar } = catalogo({
     table: 'categorias',
     idField: 'id_categoria',
     fields: {

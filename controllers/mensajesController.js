@@ -2,7 +2,7 @@ import catalogo from '../helpers/catalogos.js';
 import { find } from '../helpers/dbHelpers.js';
 import { texto, validarActivo, opcion, opcional, paginacion } from '../helpers/validaciones.js';
 
-export const { listar, obtener, crear, actualizar, desactivar } = catalogo({
+export const { listar, obtener, crear, actualizar, eliminar } = catalogo({
     table: 'mensajes_sistema',
     idField: 'id_mensaje',
     fields: {

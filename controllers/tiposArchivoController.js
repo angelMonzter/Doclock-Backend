@@ -1,7 +1,7 @@
 import catalogo from '../helpers/catalogos.js';
 import { errorHttp, texto, validarActivo, opcional } from '../helpers/validaciones.js';
 
-export const { listar, obtener, crear, actualizar, desactivar } = catalogo({
+export const { listar, obtener, crear, actualizar, eliminar } = catalogo({
     table: 'tipos_archivo_permitidos',
     idField: 'id_tipo_archivo',
     fields: {
