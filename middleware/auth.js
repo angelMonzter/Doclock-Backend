@@ -16,13 +16,20 @@ export default async function auth(req, res, next) {
             audience: 'sistema-documentos-api',
         });
     } catch (error) {
-        if (['JsonWebTokenError', 'TokenExpiredError', 'NotBeforeError'].includes(error.name)) {
+        if (
+            [
+                'JsonWebTokenError',
+                'TokenExpiredError',
+                'NotBeforeError',
+            ].includes(error.name)
+        ) {
             throw errorHttp(401, 'Token inválido o vencido');
         }
         throw error;
     }
 
-    if (typeof decoded.id !== 'string' || !/^[a-zA-Z0-9]{10}$/.test(decoded.id)) throw errorHttp(401, 'Token inválido');
+    if (typeof decoded.id !== 'string' || !/^[a-zA-Z0-9]{10}$/.test(decoded.id))
+        throw errorHttp(401, 'Token inválido');
     const [usuario] = await query(
         // r.* admite roles anteriores a la migración. Solo se publica el perfil permitido más abajo.
         'SELECT r.*, u.id_usuario, u.nombre AS nombre_usuario, u.correo, u.sid_rol, r.nombre AS rol, ' +
@@ -33,9 +40,15 @@ export default async function auth(req, res, next) {
     );
     if (!usuario) throw errorHttp(401, 'Usuario o rol no disponible');
     req.user = {
-        ...Object.fromEntries(Object.values(permisosEliminacion).map((key) => [key, 0])),
+        ...Object.fromEntries(
+            Object.values(permisosEliminacion).map((key) => [key, 0]),
+        ),
         puede_vaciar_papelera: 0,
-        ...Object.fromEntries(Object.entries(usuario).filter(([key]) => key.startsWith('puede_'))),
+        puede_eliminar_carpetas: 0,
+        puede_proteger_carpetas: 0,
+        ...Object.fromEntries(
+            Object.entries(usuario).filter(([key]) => key.startsWith('puede_')),
+        ),
         id_usuario: usuario.id_usuario,
         nombre: usuario.nombre_usuario ?? usuario.nombre,
         correo: usuario.correo,

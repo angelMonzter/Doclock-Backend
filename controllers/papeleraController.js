@@ -1,3 +1,5 @@
+import { cargarArbol } from '../helpers/proteccionCarpetas.js';
+import { exigirSinProteccion } from '../helpers/arbolCarpetas.js';
 import { query, transaction, update, remove } from '../helpers/dbHelpers.js';
 import { configuracionArchivos } from '../helpers/documentos.js';
 import registrarHistorial from '../helpers/historial.js';
@@ -24,6 +26,12 @@ export async function vaciar(req, res) {
         ? 0
         : await transaction(async (connection) => {
               await configuracionArchivos(connection, true);
+              const tree = await cargarArbol(connection);
+              const files = await query(
+                  'SELECT * FROM archivos FOR UPDATE',
+                  [],
+                  connection,
+              );
               let total = 0;
               for (const [table, field] of [
                   ['archivos', 'id_archivo'],
@@ -37,16 +45,30 @@ export async function vaciar(req, res) {
                       connection,
                   );
                   for (const row of rows) {
-                      if (table === 'carpetas') {
-                          const [children] = await query(
-                              'SELECT (SELECT COUNT(*) FROM carpetas WHERE sid_carpeta_padre = ?) + (SELECT COUNT(*) FROM archivos WHERE sid_carpeta = ?) AS total',
-                              [row[field], row[field]],
-                              connection,
+                      const folderId =
+                          table === 'carpetas'
+                              ? row.id_carpeta
+                              : row.sid_carpeta;
+                      const branch =
+                          table === 'carpetas' ? tree.rama(folderId) : [];
+                      const ids = new Set(
+                          branch.map((folder) => folder.id_carpeta),
+                      );
+                      const blocked =
+                          tree.proteccion(folderId) ||
+                          branch.some(
+                              (folder) =>
+                                  Number(folder.protegida) === 1 ||
+                                  Number(folder.activo) === 1,
+                          ) ||
+                          files.some(
+                              (file) =>
+                                  ids.has(file.sid_carpeta) &&
+                                  Number(file.activo) === 1,
                           );
-                          if (Number(children.total)) {
-                              omitidos++;
-                              continue;
-                          }
+                      if (blocked) {
+                          omitidos++;
+                          continue;
                       }
                       await update(
                           table,
@@ -76,7 +98,7 @@ export async function vaciar(req, res) {
     // El estado anterior queda confirmado antes de tocar S3: no se puede restaurar
     // un archivo cuyas versiones hayan empezado a borrarse. Se reintenta al vaciar.
     const pending = await query(
-        "SELECT id_archivo AS id, 'archivos' AS kind FROM archivos WHERE en_purga = 1 UNION ALL SELECT id_carpeta AS id, 'carpetas' AS kind FROM carpetas WHERE en_purga = 1 LIMIT 20",
+        "SELECT id_archivo AS id, 'archivos' AS kind FROM archivos WHERE en_purga = 1 UNION ALL SELECT c.id_carpeta AS id, 'carpetas' AS kind FROM carpetas c WHERE c.en_purga = 1 AND NOT EXISTS (SELECT 1 FROM carpetas h WHERE h.sid_carpeta_padre = c.id_carpeta) AND NOT EXISTS (SELECT 1 FROM archivos a WHERE a.sid_carpeta = c.id_carpeta) LIMIT 20",
     );
     const deadline = Date.now() + 20000;
     for (const item of pending) {
@@ -96,6 +118,20 @@ export async function vaciar(req, res) {
                     connection,
                 );
                 if (!row) return;
+                const tree = await cargarArbol(connection);
+                exigirSinProteccion(
+                    tree,
+                    item.kind === 'carpetas' ? row.id_carpeta : row.sid_carpeta,
+                    item.kind === 'carpetas',
+                );
+                if (item.kind === 'carpetas') {
+                    const [contents] = await query(
+                        'SELECT (SELECT COUNT(*) FROM carpetas WHERE sid_carpeta_padre = ?) + (SELECT COUNT(*) FROM archivos WHERE sid_carpeta = ?) AS total',
+                        [item.id, item.id],
+                        connection,
+                    );
+                    if (Number(contents.total)) return;
+                }
                 if (item.kind === 'archivos') {
                     const versions = await query(
                         'SELECT * FROM archivos_versiones WHERE sid_archivo = ? FOR UPDATE',
@@ -148,7 +184,7 @@ export async function vaciar(req, res) {
         eliminados,
         pendientes,
         msg: omitidos
-            ? 'Se conservaron las carpetas que todavía contienen elementos. Revisa su contenido antes de volver a vaciar la papelera.'
+            ? 'Se conservaron los elementos protegidos y las carpetas con contenido activo. Revisa su protección antes de volver a vaciar la papelera.'
             : pendientes
               ? 'Los elementos se retiraron de la papelera. Queda espacio por liberar; puedes reintentar la limpieza.'
               : 'La papelera se vació y la limpieza del almacenamiento terminó.',

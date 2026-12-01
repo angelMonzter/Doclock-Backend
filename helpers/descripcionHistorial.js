@@ -23,6 +23,8 @@ export function descripcionHistorial(usuario, evento) {
         (nombre ? ` «${nombre}»` : '');
     const acciones = {
         crear: `creó ${objeto}`,
+        proteger: `protegió ${objeto} contra eliminación`,
+        desproteger: `retiró la protección de ${objeto}`,
         subir: `subió ${objeto}`,
         actualizar: `actualizó ${objeto}`,
         eliminar: `envió ${objeto} a la papelera`,

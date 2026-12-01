@@ -18,7 +18,24 @@ router.get('/:id', consultar, controller.obtener);
 router.post('/', gestionar, controller.crear);
 router.patch('/:id', gestionar, controller.actualizar);
 router.put('/:id', gestionar, controller.actualizar);
-router.delete('/:id', gestionar, permisos('puede_eliminar_archivos'), controller.eliminar);
+router.get(
+    '/:id/eliminacion',
+    gestionar,
+    permisos('puede_eliminar_carpetas'),
+    controller.previsualizarEliminacion,
+);
+router.patch(
+    '/:id/proteccion',
+    gestionar,
+    permisos('puede_proteger_carpetas'),
+    controller.proteger,
+);
+router.delete(
+    '/:id',
+    gestionar,
+    permisos('puede_eliminar_carpetas'),
+    controller.eliminar,
+);
 router.post('/:id/restaurar', gestionar, controller.restaurar);
 
 export default router;
