@@ -6,11 +6,7 @@ import {
     resultadoAnterior,
     completarRegistro,
 } from '../helpers/cargasReanudables.js';
-import {
-    detectarTipoCarga,
-    extensionBloqueada,
-    tiposAdicionales,
-} from '../helpers/tiposCarga.js';
+import { tipoCargaPermitido } from '../helpers/tiposCarga.js';
 import { limiteArchivo } from '../helpers/politicaCarga.js';
 import {
     find,
@@ -73,33 +69,14 @@ const validarArchivo = async (file, config, connection, req) => {
             'El archivo excede el tamaño permitido o está vacío',
         );
     const nombre = texto(file.originalname, 'nombre_original', 255);
-    const extension = nombre.split('.').pop().toLowerCase();
-    if (extensionBloqueada(extension))
-        throw errorHttp(400, 'Tipo de archivo no permitido');
-    const detected = await detectarTipoCarga(file.path, extension);
-    if (!detected)
-        throw errorHttp(400, 'No se pudo reconocer el tipo real del archivo');
-    const [tipo] = await query(
-        'SELECT * FROM tipos_archivo_permitidos WHERE tipo_mime = ? AND activo = 1 FOR UPDATE',
-        [detected.mime],
-        connection,
-    );
-    const extensiones =
-        tipo &&
-        (typeof tipo.extensiones === 'string'
-            ? JSON.parse(tipo.extensiones)
-            : tipo.extensiones);
-    if (
-        !tiposAdicionales[extension]?.includes(detected.mime) &&
-        (!tipo ||
-            !Array.isArray(extensiones) ||
-            !extensiones.includes(extension))
-    ) {
-        throw errorHttp(
-            400,
-            'El tipo real o la extensión del archivo no están permitidos',
-        );
+    let detected;
+    try {
+        detected = await tipoCargaPermitido(file.path, nombre);
+    } catch (error) {
+        if (error.code) throw error;
+        throw errorHttp(400, error.message);
     }
+    const { extension } = detected;
     await asegurarCapacidad(req, config, file.size, connection);
     return {
         nombre_original: nombre,
