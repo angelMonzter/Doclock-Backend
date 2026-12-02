@@ -1,0 +1,14 @@
+import { Router } from 'express';
+import auth from '../middleware/auth.js';
+import permisos from '../middleware/permisos.js';
+import * as controller from '../controllers/papeleraOperacionesController.js';
+const router = Router();
+router.use(auth, permisos('puede_ver_archivos'));
+router.get('/', controller.listar);
+router.use(permisos('puede_vaciar_papelera'));
+router.get('/operaciones/reciente', controller.reciente);
+router.post('/operaciones', controller.preparar);
+router.get('/operaciones/:id', controller.estado);
+router.post('/operaciones/:id/confirmar', controller.confirmar);
+router.post('/operaciones/:id/reintentar', controller.reintentar);
+export default router;

@@ -4,6 +4,7 @@ import {
     S3Client,
     ListObjectVersionsCommand,
     DeleteObjectCommand,
+    HeadObjectCommand,
 } from '@aws-sdk/client-s3';
 import { borrarVersionesObjeto } from '../helpers/purgaS3.js';
 import db from '../config/db.js';
@@ -55,4 +56,34 @@ test('Una carpeta borra solo su marcador registrado y nunca su contenido', async
     assert.equal(calls[0].input.VersionId, 'folder-version');
     await assert.rejects(borrarVersionesObjeto('Cotizaciones/', null, true));
     assert.equal(calls.length, 1);
+});
+
+test('solo confirma un marcador cuando S3 responde 404 a su versión exacta', async () => {
+    process.env.S3_BUCKET = 'test-only';
+    mock.method(S3Client.prototype, 'send', async (command) => {
+        if (command instanceof HeadObjectCommand)
+            throw { $metadata: { httpStatusCode: 404 } };
+        return {};
+    });
+    await borrarVersionesObjeto('Carpeta/', 'v1', true, true);
+    mock.restoreAll();
+    mock.method(S3Client.prototype, 'send', async (command) => {
+        if (command instanceof HeadObjectCommand)
+            throw { $metadata: { httpStatusCode: 403 } };
+        return {};
+    });
+    await assert.rejects(borrarVersionesObjeto('Carpeta/', 'v1', true, true));
+});
+
+test('no confirma un archivo si quedan versiones después de eliminar', async () => {
+    process.env.S3_BUCKET = 'test-only';
+    mock.method(S3Client.prototype, 'send', async (command) => {
+        if (command instanceof ListObjectVersionsCommand)
+            return { Versions: [{ Key: 'file', VersionId: 'v1' }] };
+        return {};
+    });
+    await assert.rejects(
+        borrarVersionesObjeto('file', 'v1', false, true),
+        /conserva versiones/,
+    );
 });

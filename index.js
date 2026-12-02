@@ -17,6 +17,7 @@ import configuracionRoutes from './routes/configuracionRoutes.js';
 import tiposArchivoRoutes from './routes/tiposArchivoRoutes.js';
 import mensajesRoutes from './routes/mensajesRoutes.js';
 import cargasRoutes from './routes/cargasRoutes.js';
+import papeleraOperacionesRoutes from './routes/papeleraOperacionesRoutes.js';
 
 export const app = express();
 const origins = (process.env.CORS_ORIGIN || 'http://localhost:5173').split(',').map((value) => value.trim());
@@ -35,6 +36,7 @@ app.use('/api/categorias', categoriasRoutes);
 app.use('/api/carpetas', carpetasRoutes);
 app.use('/api/archivos', archivosRoutes);
 app.use('/api/cargas', cargasRoutes);
+app.use('/api/papelera', papeleraOperacionesRoutes);
 app.use('/api/historial', historialRoutes);
 app.use('/api/configuracion', configuracionRoutes);
 app.use('/api/tipos-archivo', tiposArchivoRoutes);

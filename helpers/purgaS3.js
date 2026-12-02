@@ -1,11 +1,17 @@
 import {
     DeleteObjectCommand,
+    HeadObjectCommand,
     ListObjectVersionsCommand,
 } from '@aws-sdk/client-s3';
 import { storage } from '../config/s3.js';
 
 // Solo borra la clave exacta; nunca elimina recursivamente un prefijo de carpeta.
-export async function borrarVersionesObjeto(key, versionId, marker = false) {
+export async function borrarVersionesObjeto(
+    key,
+    versionId,
+    marker = false,
+    verificar = false,
+) {
     if (!key) throw new Error('Falta la referencia del objeto');
     const { client, bucket } = storage();
     const options = { abortSignal: AbortSignal.timeout(15000) };
@@ -21,6 +27,21 @@ export async function borrarVersionesObjeto(key, versionId, marker = false) {
             }),
             options,
         );
+        if (verificar) {
+            try {
+                await client.send(
+                    new HeadObjectCommand({
+                        Bucket: bucket,
+                        Key: key,
+                        VersionId: versionId,
+                    }),
+                    options,
+                );
+                throw new Error('La versión del marcador continúa en S3');
+            } catch (error) {
+                if (error.$metadata?.httpStatusCode !== 404) throw error;
+            }
+        }
         return;
     }
     let cursor = {};
@@ -60,5 +81,34 @@ export async function borrarVersionesObjeto(key, versionId, marker = false) {
             }),
             options,
         );
+    }
+
+    if (verificar) {
+        let next = {};
+        do {
+            const page = await client.send(
+                new ListObjectVersionsCommand({
+                    Bucket: bucket,
+                    Prefix: key,
+                    MaxKeys: 1000,
+                    ...next,
+                }),
+                options,
+            );
+            if (
+                [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])].some(
+                    (item) => item.Key === key,
+                )
+            ) {
+                throw new Error('La clave conserva versiones en S3');
+            }
+            if (!page.IsTruncated) break;
+            if (!page.NextKeyMarker)
+                throw new Error('No se pudo confirmar la limpieza completa');
+            next = {
+                KeyMarker: page.NextKeyMarker,
+                VersionIdMarker: page.NextVersionIdMarker,
+            };
+        } while (true);
     }
 }
