@@ -4,6 +4,11 @@ import { query, transaction, update } from '../helpers/dbHelpers.js';
 import { configuracionArchivos } from '../helpers/documentos.js';
 import registrarHistorial from '../helpers/historial.js';
 import { errorHttp, validarCampos } from '../helpers/validaciones.js';
+import { randomUUID } from 'node:crypto';
+import {
+    conDiagnosticoPapelera,
+    diagnosticoPapelera,
+} from '../helpers/diagnosticoPapelera.js';
 
 export async function pendientesPapelera() {
     const [row] = await query(
@@ -13,6 +18,17 @@ export async function pendientesPapelera() {
 }
 
 export async function vaciar(req, res) {
+    return conDiagnosticoPapelera(
+        {
+            operacion: randomUUID(),
+            usuario: req.user.id_usuario,
+            flujo: 'compatibilidad',
+        },
+        () => vaciarCompatible(req, res),
+    );
+}
+
+async function vaciarCompatible(req, res) {
     let omitidos = 0;
     validarCampos(req.body || {}, ['solo_pendientes']);
     if (
@@ -103,16 +119,20 @@ export async function vaciar(req, res) {
     for (const item of pending) {
         if (Date.now() > deadline) break;
         try {
-            await transaction(async (connection) => {
-                await eliminarElementoPapelera(req, item, connection);
-            });
+            await conDiagnosticoPapelera(
+                { elemento: `${item.kind}:${item.id}` },
+                () =>
+                    transaction(async (connection) => {
+                        await eliminarElementoPapelera(req, item, connection);
+                    }),
+            );
         } catch (error) {
             // Las referencias y los bytes permanecen en BD para reintentar incluso
             // después de un reinicio o un COMMIT de resultado desconocido.
-            console.error(
-                'Limpieza de papelera pendiente:',
-                item.id,
-                error.code || error.name,
+            diagnosticoPapelera(
+                'elemento:error',
+                { elemento: `${item.kind}:${item.id}` },
+                error,
             );
         }
     }

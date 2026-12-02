@@ -4,6 +4,7 @@ import {
     ListObjectVersionsCommand,
 } from '@aws-sdk/client-s3';
 import { storage } from '../config/s3.js';
+import { diagnosticoPapelera, senalPapelera } from './diagnosticoPapelera.js';
 
 // Solo borra la clave exacta; nunca elimina recursivamente un prefijo de carpeta.
 export async function borrarVersionesObjeto(
@@ -14,28 +15,60 @@ export async function borrarVersionesObjeto(
 ) {
     if (!key) throw new Error('Falta la referencia del objeto');
     const { client, bucket } = storage();
-    const options = { abortSignal: AbortSignal.timeout(15000) };
+    const send = async (command, etapa) => {
+        const started = Date.now();
+        const signal = senalPapelera();
+        const timeout = AbortSignal.timeout(15000);
+        const datos = { bucket, clave: key, version: command.input.VersionId };
+        diagnosticoPapelera(etapa + ':inicio', datos);
+        try {
+            const result = await client.send(command, {
+                abortSignal: signal
+                    ? AbortSignal.any([signal, timeout])
+                    : timeout,
+            });
+            diagnosticoPapelera(etapa + ':ok', {
+                ...datos,
+                duracionMs: Date.now() - started,
+                requestId: result.$metadata?.requestId,
+            });
+            return result;
+        } catch (error) {
+            if (
+                command instanceof HeadObjectCommand &&
+                error.$metadata?.httpStatusCode === 404
+            ) {
+                diagnosticoPapelera(etapa + ':ausente', {
+                    ...datos,
+                    requestId: error.$metadata?.requestId,
+                });
+                throw error;
+            }
+            diagnosticoPapelera(etapa + ':error', datos, error);
+            throw error;
+        }
+    };
     if (marker) {
         // Dos carpetas pueden reutilizar el mismo nombre: conservar otros marcadores.
         if (!versionId)
             throw new Error('Falta la versión del marcador de carpeta');
-        await client.send(
+        await send(
             new DeleteObjectCommand({
                 Bucket: bucket,
                 Key: key,
                 VersionId: versionId,
             }),
-            options,
+            's3:eliminar-marcador',
         );
         if (verificar) {
             try {
-                await client.send(
+                await send(
                     new HeadObjectCommand({
                         Bucket: bucket,
                         Key: key,
                         VersionId: versionId,
                     }),
-                    options,
+                    's3:verificar-marcador',
                 );
                 throw new Error('La versión del marcador continúa en S3');
             } catch (error) {
@@ -47,13 +80,13 @@ export async function borrarVersionesObjeto(
     let cursor = {};
     const versions = [];
     do {
-        const page = await client.send(
+        const page = await send(
             new ListObjectVersionsCommand({
                 Bucket: bucket,
                 Prefix: key,
                 ...cursor,
             }),
-            options,
+            's3:listar-versiones',
         );
         for (const item of [
             ...(page.Versions ?? []),
@@ -73,27 +106,27 @@ export async function borrarVersionesObjeto(
     // Incluir la referencia guardada también permite reintentos idempotentes.
     if (versionId) versions.push(versionId);
     for (const id of new Set(versions)) {
-        await client.send(
+        await send(
             new DeleteObjectCommand({
                 Bucket: bucket,
                 Key: key,
                 VersionId: id,
             }),
-            options,
+            's3:eliminar-version',
         );
     }
 
     if (verificar) {
         let next = {};
         do {
-            const page = await client.send(
+            const page = await send(
                 new ListObjectVersionsCommand({
                     Bucket: bucket,
                     Prefix: key,
                     MaxKeys: 1000,
                     ...next,
                 }),
-                options,
+                's3:verificar-eliminacion',
             );
             if (
                 [...(page.Versions ?? []), ...(page.DeleteMarkers ?? [])].some(

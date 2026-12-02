@@ -31,13 +31,21 @@ function database(responder) {
     };
     mock.method(db, 'query', connection.query);
     mock.method(db, 'getConnection', (cb) => cb(null, connection));
+    mock.method(db, 'promise', () => ({
+        getConnection: async () => ({
+            query: async () => [[{ acquired: 1 }]],
+            release() {},
+        }),
+    }));
     return calls;
 }
 test('confirmar dos veces no vuelve a marcar elementos de una operación iniciada', async () => {
     const calls = database((sql) =>
         sql.includes('papelera_operaciones WHERE id')
             ? [{ id, estado: 'procesando' }]
-            : [{}],
+            : sql.includes('FROM configuracion_archivos')
+              ? [{}]
+              : [],
     );
     await confirmar(req, { json() {} });
     assert.equal(
@@ -81,6 +89,8 @@ test('el reintento solo modifica fallidos de la operación original', async () =
         if (sql.includes('papelera_operaciones WHERE id'))
             return [{ id, estado: 'terminada' }];
         if (sql.includes("estado = 'procesando' LIMIT")) return [];
+        if (sql.startsWith('SELECT') && !sql.includes('configuracion_archivos'))
+            return [];
         return [{}];
     });
     await reintentar(req, { json() {} });

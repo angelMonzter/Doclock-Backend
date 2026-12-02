@@ -1,43 +1,46 @@
-# Papelera: operaciones persistentes y tabla
+# Papelera: eliminación directa y diagnóstico
 
-## Activación
+## Flujo vigente
 
-La migración se aplicó localmente el 2026-12-02 con autorización explícita del usuario. El proceso local quedó activo. Es aditiva: crea papelera_operaciones y papelera_operacion_items; no cambia permisos, no marca papelera para borrar y no elimina datos. Respalda la base y aplica antes de activar el worker:
+La API ejecuta la eliminación al confirmar el resumen, tanto para un archivo individual como para una selección o toda la papelera. La respuesta de confirmación espera al procesamiento y la vista consulta después el resultado. No hay cola automática ni polling del navegador. El endpoint de reintento se conserva por compatibilidad, pero también ejecuta y termina la solicitud; la UI permite volver al listado e intentar más tarde con una nueva confirmación.
 
-```sh
-cd /ruta/sistema_documentos/backend
-node scripts/preparar-operaciones-papelera.js --apply
-```
+Se mantienen las tablas papelera_operaciones y papelera_operacion_items, el resumen previo, permisos, protección, selección de descendientes y orden de archivos antes de carpetas. No se requiere una nueva migración.
 
-Publica backend y frontend juntos. La interfaz conserva el vaciado anterior cuando faltan las tablas nuevas. Para la limpieza persistente inicia un proceso separado con el mismo usuario, .env y permisos de almacenamiento de la API:
+## Despliegue
 
-```sh
-pm2 start scripts/worker-papelera.js --name documentos-papelera --cwd /ruta/sistema_documentos/backend
-pm2 save
-```
+1. Detener y retirar del supervisor el proceso antiguo `documentos-papelera` o `node scripts/worker-papelera.js`. No dejar ejecutándose una copia del worker anterior al despliegue.
+2. Reiniciar la API con su entorno AWS correcto y desplegar el frontend actualizado.
+3. El script worker-papelera.js ahora solo informa que ya no se utiliza y termina. No debe configurarse con reinicio automático.
 
-En desarrollo: `node scripts/worker-papelera.js`. No iniciar varias copias deliberadamente; un bloqueo MySQL de sesión impide procesar simultáneamente incluso si existen. Mantener un supervisor para recuperar fallos del proceso. Si no hay worker activo, las operaciones quedan pendientes sin fingir progreso. Para detener nuevas eliminaciones, detener el worker y esperar a que termine el elemento en curso; cerrar el navegador no cancela.
+No se han aplicado migraciones ni realizado borrados reales como parte de este cambio.
 
-El rol necesita Ver archivos y Vaciar papelera. El worker revalida usuario y rol en cada elemento. La migración no concede permisos. Requiere las migraciones previas de protección/lotes y papelera.
+## Ejecución y concurrencia
 
-## Protocolo
+`ejecutarPapelera` mantiene el bloqueo MySQL de sesión `documentos_papelera_worker` durante toda la solicitud. Si otro ejecutor lo tiene, responde 409 sin iniciar un segundo borrado. Bajo ese bloqueo, las operaciones antiguas que quedaron procesando se cierran conservando resultados confirmados y marcando pendientes como error. Esta recuperación ocurre al recibir una nueva confirmación o reintento, nunca desde un GET.
 
-- GET /api/papelera: búsqueda q, kind, state, sort, limit 10/25/50/100 y offset. Filtrado y paginación en servidor; nunca se filtra únicamente la página del navegador. Se carga el árbol y metadatos para validar protección heredada; catálogos masivos requieren medir este coste antes de ampliar escala.
-- POST /api/papelera/operaciones con seleccion=null incluye toda la papelera; un arreglo de claves archivos:ID o carpetas:ID fija la selección y expande carpetas. Solo prepara un resumen, no marca ni elimina.
-- POST /operaciones/:id/confirmar verifica revisión bajo el bloqueo de configuración. Si cambió el alcance, devuelve 409 para consultar un nuevo resumen. Marca elementos elegibles en_purga en la misma transacción y activa la operación. Repetir confirmación no duplica trabajo.
-- GET /operaciones/:id consulta resultados paginados y contadores globales. Solo el autor con permisos puede ver esa operación; GET no ejecuta borrados. GET /operaciones/reciente devuelve la última del autor.
-- POST /operaciones/:id/reintentar vuelve a poner en cola únicamente errores de esa operación. No añade elementos recién llegados.
+El procesamiento de S3 dispone de un presupuesto de 45 segundos por solicitud y 15 segundos por llamada. Al agotarse el presupuesto, los elementos restantes se cierran como error para intentar más tarde. Esto limita las llamadas S3; no es un timeout global de MySQL ni del proxy HTTP. El proxy debe permitir responder al servidor con el resultado final. Los lotes grandes pueden terminar parcialmente: volver al listado y seleccionar los restantes.
 
-## Procesamiento y recuperación
+Cada elemento valida permisos actuales y protección, carga ruta_s3/s3_version_id de la BD, lista versiones de la clave exacta, borra y verifica. Para carpetas solo elimina su marcador registrado; no borra recursivamente prefijos. Una versión almacenada en BD también se solicita al borrar aunque ya no aparezca en S3, para permitir recuperación tras resultados inciertos.
 
-El worker toma un elemento por pasada, archivos antes que carpetas y carpetas interiores antes que superiores. Conserva estados pendiente/eliminando/eliminado/error/omitido en MySQL. Tras un reinicio, recoge también eliminando. Los errores no se reintentan indefinidamente; el usuario decide reintentar fallidos.
+Los registros SQL y el resultado eliminado se confirman juntos, después de verificar S3. Si falla, se revierte la transacción del elemento y se conserva en_purga para impedir restaurar un archivo parcialmente borrado. Los demás elementos elegibles pueden continuar; el resultado final distingue eliminados, errores y omitidos. No existe una transacción distribuida S3/MySQL: si el commit falla después de borrar en AWS, se conserva la referencia o el resultado confirmado según lo que realmente persistió.
 
-Se reutiliza eliminarElementoPapelera en la limpieza anterior y en el worker. Conserva protección, comprobación de hijos y auditoría. El nuevo flujo verifica que no queden versiones de la clave exacta; para marcadores comprueba 404 de la versión exacta mediante HeadObject. Un 403 no significa eliminado. Solo después confirma eliminación de los registros y estado eliminado en una transacción. No existe transacción distribuida MySQL/S3: si S3 termina y falla MySQL, las referencias permanecen para reintentar de manera idempotente. Un commit incierto no sobrescribe un estado eliminado ya confirmado.
+Una caída de proceso o de MySQL puede impedir guardar el resultado. La UI no afirma éxito: permite consultar el estado y volver al listado. La siguiente solicitud con bloqueo exclusivo recupera operaciones interrumpidas.
 
-Marcadores antiguos sin VersionId siguen como error explícito: no se elimina un prefijo completo ni versiones de otros marcadores que reutilicen el nombre. Requieren revisar su referencia, no escribir ELIMINAR en AWS. Permisos AWS necesarios: los existentes de listar versiones, borrar versiones y consultar objetos/versiones. Retención u Object Lock pueden impedir el borrado y no se evaden.
+## Diagnóstico en consola
 
-## Validación y límites
+Las líneas comienzan con `[papelera]` y contienen JSON. Se correlacionan mediante operacion y elemento; incluyen usuario, fecha y etapa.
 
-Pruebas con MySQL/S3 simulados: alcance y orden, protecciones, revisión caducada, permisos por autor, confirmación idempotente, recuperación de eliminando, bloqueo entre workers, error AWS, comprobación 404 y versiones restantes. Vista aislada para escritorio/móvil: scripts/trash-progress-preview.html. No se han eliminado datos reales. Después de la autorización se aplicó la migración local y se verificó el listado en lectura: 3 elementos, cero operaciones y cero filas de operaciones antes de iniciar el worker. La activación del servidor de producción sigue los comandos de esta guía.
+- operacion:inicio: perfil configurado, origen de credenciales (variables explícitas o cadena SDK), región, bucket y presencia de endpoint personalizado. El perfil configurado no certifica la identidad efectiva del SDK.
+- bd:consultar-referencias / bd:versiones: elemento y cantidad de referencias.
+- s3:listar-versiones / s3:eliminar-version / s3:verificar-eliminacion: inicio, éxito o error; bucket, clave, versión cuando aplica, duración y requestId.
+- s3:eliminar-marcador / s3:verificar-marcador: carpeta; un 404 esperado se registra como ausente, no como fallo de eliminación.
+- bd:eliminar-versiones / bd:eliminar-registro / bd:registrar-historial: etapa SQL.
+- elemento:confirmado: la transacción terminó correctamente.
+- elemento:error / operacion:error: código, mensaje original, requestId, estado HTTP, intentos del SDK y commit incierto.
+- operacion:finalizada: duración y presupuesto agotado, sin afirmar que todos fueron eliminados.
 
-La consulta de estado usa polling acotado (2 segundos, 30 minutos, sin segundo plano), no SSE. Actualizar estado vuelve a consultar y reinicia la observación. El worker es independiente del navegador. Las operaciones conservan sus filas finalizadas como registro; definir una política de retención antes de purgarlas, sin eliminar operaciones activas.
+No se registran claves AWS, tokens, cabeceras, clientes ni cuerpos completos. Los detalles técnicos quedan en el servidor; al usuario se le indica que no se pudo completar y que lo intente más tarde. GET de estado no repite ninguna operación destructiva.
+
+## Validación
+
+Pruebas con S3 y MySQL simulados: primera confirmación completa, una versión, idempotencia, fallos en listado/borrado/verificación, conservación de registros, concurrencia, recuperación de operaciones antiguas y presupuesto agotado. Pruebas frontend: eliminación individual y vaciado, espera y controles deshabilitados, éxito, error final y ausencia de reintento automático. La vista aislada scripts/trash-progress-preview.html usa fixtures; `?error=1` muestra fallo sin acceder a datos reales.

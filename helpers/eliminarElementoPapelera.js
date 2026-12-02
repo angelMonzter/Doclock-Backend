@@ -5,6 +5,7 @@ import { configuracionArchivos } from './documentos.js';
 import registrarHistorial from './historial.js';
 import { borrarVersionesObjeto } from './purgaS3.js';
 import { errorHttp } from './validaciones.js';
+import { diagnosticoPapelera } from './diagnosticoPapelera.js';
 
 // El llamador aporta la transacción; permite confirmar limpieza y progreso juntos.
 export async function eliminarElementoPapelera(
@@ -13,6 +14,10 @@ export async function eliminarElementoPapelera(
     connection,
     verificar = false,
 ) {
+    diagnosticoPapelera('bd:consultar-referencias', {
+        archivo: item.id,
+        tipo: item.kind,
+    });
     await configuracionArchivos(connection, true);
     const field = item.kind === 'archivos' ? 'id_archivo' : 'id_carpeta';
     const [row] = await query(
@@ -24,7 +29,10 @@ export async function eliminarElementoPapelera(
         [item.id],
         connection,
     );
-    if (!row) return;
+    if (!row) {
+        diagnosticoPapelera('bd:sin-registro-en-purga', { archivo: item.id });
+        return;
+    }
     const tree = await cargarArbol(connection);
     exigirSinProteccion(
         tree,
@@ -49,6 +57,10 @@ export async function eliminarElementoPapelera(
             [item.id],
             connection,
         );
+        diagnosticoPapelera('bd:versiones', {
+            archivo: item.id,
+            cantidad: versions.length,
+        });
         for (const version of versions)
             await borrarVersionesObjeto(
                 version.ruta_s3,
@@ -56,6 +68,7 @@ export async function eliminarElementoPapelera(
                 false,
                 verificar,
             );
+        diagnosticoPapelera('bd:eliminar-versiones', { archivo: item.id });
         await query(
             'DELETE FROM archivos_versiones WHERE sid_archivo = ?',
             [item.id],
@@ -69,7 +82,9 @@ export async function eliminarElementoPapelera(
             verificar,
         );
     }
+    diagnosticoPapelera('bd:eliminar-registro', { archivo: item.id });
     await remove(item.kind, field, item.id, connection);
+    diagnosticoPapelera('bd:registrar-historial', { archivo: item.id });
     await registrarHistorial(
         req,
         {

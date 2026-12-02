@@ -3,6 +3,7 @@ import { query, transaction, insert, update } from '../helpers/dbHelpers.js';
 import { configuracionArchivos } from '../helpers/documentos.js';
 import { planPapelera, clavePapelera } from '../helpers/planPapelera.js';
 import { errorHttp, validarCampos } from '../helpers/validaciones.js';
+import { ejecutarPapelera } from '../helpers/ejecutarPapelera.js';
 
 export const json = (value) =>
     typeof value === 'string' ? JSON.parse(value) : value;
@@ -136,42 +137,46 @@ export async function preparar(req, res) {
     res.status(201).json({ id });
 }
 export async function confirmar(req, res) {
-    await transaction(async (connection) => {
-        await configuracionArchivos(connection, true);
-        const operation = await owned(req.params.id, req.user, connection);
-        if (operation.estado !== 'preparada') return;
-        const [active] = await query(
-            "SELECT id FROM papelera_operaciones WHERE estado = 'procesando' LIMIT 1",
-            [],
-            connection,
-        );
-        if (active)
-            throw errorHttp(
-                409,
-                'Ya existe una limpieza en curso. Espera a que termine.',
-            );
-        const snapshot = await plan(connection, json(operation.seleccion));
-        if (snapshot.revision !== operation.revision)
-            throw errorHttp(
-                409,
-                'La papelera cambió. Cancela y consulta un nuevo resumen.',
-            );
-        for (const item of snapshot.items.filter((row) => !row.blocked)) {
-            await update(
-                item.kind,
-                { en_purga: 1 },
-                item.kind === 'archivos' ? 'id_archivo' : 'id_carpeta',
-                item.id,
+    await owned(req.params.id, req.user);
+    await ejecutarPapelera(req.params.id, req.user.id_usuario, async () => {
+        return transaction(async (connection) => {
+            await configuracionArchivos(connection, true);
+            const operation = await owned(req.params.id, req.user, connection);
+            if (operation.estado !== 'preparada') return false;
+            const [active] = await query(
+                "SELECT id FROM papelera_operaciones WHERE estado = 'procesando' LIMIT 1",
+                [],
                 connection,
             );
-        }
-        await update(
-            'papelera_operaciones',
-            { estado: 'procesando' },
-            'id',
-            operation.id,
-            connection,
-        );
+            if (active)
+                throw errorHttp(
+                    409,
+                    'Ya existe una limpieza en curso. Espera a que termine.',
+                );
+            const snapshot = await plan(connection, json(operation.seleccion));
+            if (snapshot.revision !== operation.revision)
+                throw errorHttp(
+                    409,
+                    'La papelera cambió. Cancela y consulta un nuevo resumen.',
+                );
+            for (const item of snapshot.items.filter((row) => !row.blocked)) {
+                await update(
+                    item.kind,
+                    { en_purga: 1 },
+                    item.kind === 'archivos' ? 'id_archivo' : 'id_carpeta',
+                    item.id,
+                    connection,
+                );
+            }
+            await update(
+                'papelera_operaciones',
+                { estado: 'procesando' },
+                'id',
+                operation.id,
+                connection,
+            );
+            return true;
+        });
     });
     res.json({ id: req.params.id });
 }
@@ -221,30 +226,34 @@ export async function reciente(req, res) {
     }
 }
 export async function reintentar(req, res) {
-    await transaction(async (connection) => {
-        await configuracionArchivos(connection, true);
-        const operation = await owned(req.params.id, req.user, connection);
-        if (operation.estado === 'procesando') return;
-        if (operation.estado !== 'terminada')
-            throw errorHttp(409, 'La operación no admite reintento');
-        const [active] = await query(
-            "SELECT id FROM papelera_operaciones WHERE estado = 'procesando' LIMIT 1",
-            [],
-            connection,
-        );
-        if (active) throw errorHttp(409, 'Ya existe una limpieza en curso');
-        await query(
-            "UPDATE papelera_operacion_items SET estado = 'pendiente', mensaje = NULL WHERE operacion = ? AND estado = 'error'",
-            [operation.id],
-            connection,
-        );
-        await update(
-            'papelera_operaciones',
-            { estado: 'procesando' },
-            'id',
-            operation.id,
-            connection,
-        );
+    await owned(req.params.id, req.user);
+    await ejecutarPapelera(req.params.id, req.user.id_usuario, async () => {
+        return transaction(async (connection) => {
+            await configuracionArchivos(connection, true);
+            const operation = await owned(req.params.id, req.user, connection);
+            if (operation.estado === 'procesando') return false;
+            if (operation.estado !== 'terminada')
+                throw errorHttp(409, 'La operación no admite reintento');
+            const [active] = await query(
+                "SELECT id FROM papelera_operaciones WHERE estado = 'procesando' LIMIT 1",
+                [],
+                connection,
+            );
+            if (active) throw errorHttp(409, 'Ya existe una limpieza en curso');
+            await query(
+                "UPDATE papelera_operacion_items SET estado = 'pendiente', mensaje = NULL WHERE operacion = ? AND estado = 'error'",
+                [operation.id],
+                connection,
+            );
+            await update(
+                'papelera_operaciones',
+                { estado: 'procesando' },
+                'id',
+                operation.id,
+                connection,
+            );
+            return true;
+        });
     });
     res.json({ id: req.params.id });
 }
